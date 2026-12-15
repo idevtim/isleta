@@ -6,7 +6,7 @@
 #
 # Isleta's source lives in the public repo (idevtim/isleta). A handful of files are deliberately
 # not published — the raw probe sessions, the 2.0 competitive analysis, the session hand-off, and
-# the Claude Code skills and settings under `.claude/`. They are listed in `.gitignore`, so the
+# the shared skills and local Claude Code and Codex rules. They are listed in `.gitignore`, so the
 # public repo will never take them, but they still need to be somewhere other than one laptop.
 #
 # `idevtim/isleta-archive` is that somewhere. It is the **private archive**: it keeps the full history
@@ -54,6 +54,8 @@ PATHS=(
   "docs/PERF.md"
   ".claude/settings.json"
   ".claude/skills"
+  ".agents/skills"
+  ".codex/rules/isleta.rules"
 )
 
 priv() { git --git-dir="$GIT_DIR" --work-tree="$PROJECT_DIR" "$@"; }

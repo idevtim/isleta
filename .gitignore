@@ -99,12 +99,14 @@ fastlane/test_output
 .env
 .env.local
 
-# ---- Claude Code ----
+# ---- Agent settings and private skills ----
 # Nothing under .claude/ is published. It is per-machine or per-session — agent worktrees (multi-GB
 # checkouts), local permission overrides, session state — plus the project skills, which are kept
 # private. `CLAUDE.md` at the repo root IS published: it is the map the docs and the source comments
 # point at.
 .claude/
+/.agents/
+/.codex/
 .remember/
 
 # ---- Unpublished record ----
