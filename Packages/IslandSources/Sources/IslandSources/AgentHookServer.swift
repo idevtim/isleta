@@ -20,8 +20,8 @@ public struct AgentHookEvent: Equatable, Sendable, Decodable {
     public let notificationType: String?
     /// The script's parent, which is the agent's process — the start of the walk to its terminal.
     public let agentPID: Int32?
-    /// The session's folder — what finds Codex's terminal, since its hooks run under a shared
-    /// process rather than the session's. Shown as the session's name, and **never logged**.
+    /// The session's folder, used only as a display label and **never logged**.
+    /// Multiple Codex clients can share this folder.
     public let cwd: String?
     /// What the agent is asking, when the request is a question (`AskUserQuestion`) the island can
     /// offer as buttons. Nil for every other tool, and for a question past the agent's own limits.

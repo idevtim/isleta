@@ -18,12 +18,16 @@ enum ProcessAncestry {
     /// command; the cap only exists so a cycle in a corrupt answer cannot spin.
     static let maximumDepth = 16
 
-    static func parent(of pid: pid_t) -> pid_t? {
+    private static func processInfo(_ pid: pid_t) -> kinfo_proc? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
         guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
-        let parent = info.kp_eproc.e_ppid
+        return info
+    }
+
+    static func parent(of pid: pid_t) -> pid_t? {
+        guard let parent = processInfo(pid)?.kp_eproc.e_ppid else { return nil }
         return parent > 1 ? parent : nil
     }
 
@@ -55,25 +59,29 @@ enum ProcessAncestry {
         kill(pid, 0) == 0 || errno == EPERM
     }
 
-    /// Every pid on the system. Called on a coding agent's first event, never on a timer.
-    static func allProcesses() -> [pid_t] {
-        let capacity = proc_listallpids(nil, 0)
-        guard capacity > 0 else { return [] }
-        var pids = [pid_t](repeating: 0, count: Int(capacity) + 64)
-        let count = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size))
-        guard count > 0 else { return [] }
-        return Array(pids.prefix(Int(count))).filter { $0 > 0 }
+    /// A desktop app and a terminal can share a folder. Only attribute a hook to a terminal
+    /// when an interactive Codex process is actually in its ancestry.
+    static func codexTerminalProcess(from hookParent: pid_t?) -> pid_t? {
+        var current = hookParent
+        for _ in 0..<maximumDepth {
+            guard let pid = current, pid > 1, let info = processInfo(pid) else { return nil }
+            let process = info.kp_eproc
+            if let path = executablePath(of: pid), (path as NSString).lastPathComponent == "codex" {
+                return isInteractiveCodex(path: path, device: process.e_tdev, group: process.e_pgid,
+                                          foregroundGroup: process.e_tpgid) ? pid : nil
+            }
+            current = process.e_ppid
+        }
+        return nil
     }
 
-    /// The directory `pid` is running in, or nil if it has gone or is not the user's to ask about.
-    static func workingDirectory(of pid: pid_t) -> String? {
-        var info = proc_vnodepathinfo()
-        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
-        return withUnsafeBytes(of: info.pvi_cdir.vip_path) { bytes in
-            let path = bytes.prefix { $0 != 0 }
-            return path.isEmpty ? nil : String(decoding: path, as: UTF8.self)
-        }
+    /// The desktop helpers also run executables named codex. Exclude them even when
+    /// launched from a shell that gave the helper a controlling terminal.
+    static func isInteractiveCodex(path: String, device: dev_t, group: pid_t, foregroundGroup: pid_t) -> Bool {
+        device != -1 && foregroundGroup > 0 && group == foregroundGroup
+            && !path.contains("/app-server-daemon/")
+            && !path.contains("/CodexCLI.app/")
+            && !path.contains("/Codex.app/")
+            && !path.contains("/extensions/openai.chatgpt-")
     }
 }
-

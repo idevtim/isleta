@@ -105,8 +105,8 @@ public final class CodingAgentSource: ActivitySource {
         var status: ClaudeSessionRecord.Status
         let cwd: String?
         let terminal: NSRunningApplication?
+        let terminalPID: pid_t?
         let exit: (any DispatchSourceProcess)?
-        var grace: DispatchWorkItem?
     }
 
     /// Whether Codex has ever run on this Mac, for the Settings caption.
@@ -193,7 +193,6 @@ public final class CodingAgentSource: ActivitySource {
         sessions = [:]
         for codex in codexSessions.values {
             codex.exit?.cancel()
-            codex.grace?.cancel()
         }
         codexSessions = [:]
         for id in onIsland.all { onDismiss?(id) }
@@ -225,6 +224,7 @@ public final class CodingAgentSource: ActivitySource {
             // Before the raise: Codex's own prompt appears only once the hook lets go, and the
             // person is on their way to it.
             release(sessionID: sessionID)
+            applyCodex(sessionID)
             let names = TerminalWindow.names(
                 cwd: codex.cwd, sessionName: nil, bundleIdentifier: terminal.bundleIdentifier)
             TerminalWindow.raise(terminal, names: names)
@@ -331,6 +331,7 @@ public final class CodingAgentSource: ActivitySource {
             ?? codexSessions.first(where: { Self.codexSession($0.key, $0.value, prompt: nil).activityID == id })?.key
         guard let sessionID, let held = prompts.removeValue(forKey: sessionID), held.request.isOpen
         else { return false }
+        defer { applyCodex(sessionID) }
         guard let decision = Self.decision(for: answer, to: held.prompt) else {
             // An answer that does not fit what was asked leaves the question with the terminal.
             held.request.close()
@@ -405,18 +406,23 @@ public final class CodingAgentSource: ActivitySource {
             }
         } else {
             hookServer.stop()
+            for id in codexSessions.keys { forgetCodex(id) }
             for held in prompts.values { held.request.close() }
             prompts = [:]
         }
     }
 
     private func received(_ event: AgentHookEvent, request: AgentHookRequest?) {
+        guard answersPrompts else {
+            request?.close()
+            return
+        }
         if event.agent == CodingAgent.codex.rawValue {
             receivedCodex(event, request: request)
             return
         }
         guard let request else { return }
-        guard let sessionID = event.sessionID, answersPrompts else {
+        guard let sessionID = event.sessionID else {
             request.close()
             return
         }
@@ -446,12 +452,6 @@ public final class CodingAgentSource: ActivitySource {
 
     /// Re-say what a waiting session's island says, now that a prompt has arrived or gone.
     private func refresh(sessionID: String) {
-        if let codex = codexSessions[sessionID] {
-            let key = Self.codexKey(sessionID)
-            guard attention.showing(key) == .needsInput, onIsland.isShowing(key) else { return }
-            show(Self.codexSession(sessionID, codex, prompt: prompts[sessionID]?.prompt), .needsInput, for: key)
-            return
-        }
         guard let (name, tracked) = sessions.first(where: { $0.value.record.sessionID == sessionID }),
               attention.showing(name) == .needsInput, onIsland.isShowing(name)
         else { return }
@@ -467,67 +467,61 @@ public final class CodingAgentSource: ActivitySource {
         return terminal.processIdentifier == NSWorkspace.shared.frontmostApplication?.processIdentifier
     }
 
-    private func receivedCodex(_ event: AgentHookEvent, request: AgentHookRequest?) {
-        guard answersPrompts, let sessionID = event.sessionID else {
+    func receivedCodex(_ event: AgentHookEvent, request: AgentHookRequest?) {
+        guard let sessionID = event.sessionID, !sessionID.isEmpty else {
             request?.close()
             return
         }
-        if event.event == "SessionEnd" {
+        if event.event == "SessionEnd" || event.event == "Interrupt" {
             request?.close()
             forgetCodex(sessionID)
             return
         }
+        if event.event == "SessionStart" { forgetCodex(sessionID) }
         if codexSessions[sessionID] == nil {
-            codexSessions[sessionID] = makeCodex(sessionID, cwd: event.cwd)
-            // A baseline, as a Claude session's first reading is: Isleta launching mid-turn has not
-            // just watched it finish.
+            codexSessions[sessionID] = makeCodex(sessionID, event: event)
             _ = attention.update(Self.codexKey(sessionID), status: .idle, isFrontmost: false)
         }
-        let status: ClaudeSessionRecord.Status
-        switch event.event {
-        case "PermissionRequest":
-            status = .waiting
-        case "UserPromptSubmit", "PostToolUse":
-            status = .busy
-        case "Stop":
-            status = .idle
-        default:
+        guard let status = CodexTurn.status(for: event.event) else {
             request?.close()
             return
         }
-        // Whatever was held has been answered, whichever surface got there.
-        if status != .waiting { release(sessionID: sessionID) }
+        if prompts[sessionID] != nil {
+            release(sessionID: sessionID)
+            // A replacement request must show its own command before it can be answered.
+            if event.isPermissionRequest { applyCodex(sessionID) }
+        }
         codexSessions[sessionID]?.status = status
 
+        // A permission check can go to automatic review. Never hold it to see how long
+        // it takes, since holding the hook would itself stop Codex from proceeding.
         if let request {
-            let terminal = codexSessions[sessionID]?.terminal
-            if terminal == nil || isFrontmost(terminal) {
-                // Codex's prompt waits on this hook: let go now, so it shows where the person is.
-                request.close()
-            } else {
+            if event.isPermissionRequest, request.isOpen,
+               let terminal = codexSessions[sessionID]?.terminal, !terminal.isTerminated,
+               !isFrontmost(terminal),
+               let pid = codexSessions[sessionID]?.terminalPID,
+               ProcessAncestry.codexTerminalProcess(from: event.agentPID) == pid {
                 hold(request, for: sessionID, toolName: event.toolName,
                      detail: (event.toolName == "Bash" ? event.command : nil) ?? event.summary ?? event.command)
+            } else {
+                request.close()
             }
         }
         applyCodex(sessionID)
     }
 
     private func hold(_ request: AgentHookRequest, for sessionID: String, toolName: String?, detail: String?) {
-        prompts.removeValue(forKey: sessionID)?.request.close()
         prompts[sessionID] = HeldPrompt(request: request, prompt: CodingAgentPrompt(toolName: toolName, detail: detail))
         request.onPeerClosed = { [weak self, weak request] in
             guard let self, let request, self.prompts[sessionID]?.request === request else { return }
             self.prompts[sessionID] = nil
-            self.refresh(sessionID: sessionID)
+            self.applyCodex(sessionID)
         }
         IslandLog.sources.info("coding agents: holding a permission prompt for the island")
     }
 
-    /// A Codex session's terminal: Codex's hooks run under a shared process, so the hook's parent
-    /// leads nowhere, and the session is found instead as the interactive `codex` running in the
-    /// hook's folder. Once per session, on its first event.
-    private func makeCodex(_ sessionID: String, cwd: String?) -> CodexTracked {
-        let pid = cwd.flatMap(Self.codexProcess(in:))
+    private func makeCodex(_ sessionID: String, event: AgentHookEvent) -> CodexTracked {
+        let pid = ProcessAncestry.codexTerminalProcess(from: event.agentPID)
         var exit: (any DispatchSourceProcess)?
         if let pid {
             let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
@@ -538,26 +532,14 @@ public final class CodingAgentSource: ActivitySource {
             exit = source
         }
         return CodexTracked(
-            status: .idle, cwd: cwd, terminal: pid.flatMap(ProcessAncestry.owningApplication(of:)), exit: exit)
-    }
-
-    private static func codexProcess(in cwd: String) -> pid_t? {
-        let folder = URL(fileURLWithPath: cwd).resolvingSymlinksInPath().path
-        return ProcessAncestry.allProcesses().first { pid in
-            guard let path = ProcessAncestry.executablePath(of: pid),
-                  (path as NSString).lastPathComponent == "codex",
-                  !path.contains("app-server"),
-                  let directory = ProcessAncestry.workingDirectory(of: pid)
-            else { return false }
-            return URL(fileURLWithPath: directory).resolvingSymlinksInPath().path == folder
-        }
+            status: .idle, cwd: event.cwd, terminal: pid.flatMap(ProcessAncestry.owningApplication(of:)),
+            terminalPID: pid, exit: exit)
     }
 
     private func forgetCodex(_ sessionID: String) {
         guard let codex = codexSessions.removeValue(forKey: sessionID) else { return }
         release(sessionID: sessionID)
         codex.exit?.cancel()
-        codex.grace?.cancel()
         _ = attention.update(Self.codexKey(sessionID), status: nil, isFrontmost: false)
         takeDown(Self.codexKey(sessionID))
     }
@@ -565,7 +547,13 @@ public final class CodingAgentSource: ActivitySource {
     private func applyCodex(_ sessionID: String, cause: CodingAgentAttention.Cause = .stateChanged) {
         guard let codex = codexSessions[sessionID] else { return }
         let key = Self.codexKey(sessionID)
-        let effects = attention.update(key, status: codex.status, isFrontmost: isFrontmost(codex.terminal), cause: cause)
+        let frontmost = isFrontmost(codex.terminal)
+        let held = prompts[sessionID]
+        let status = CodexTurn.presentationStatus(
+            codex.status, requestOpen: held?.request.isOpen == true,
+            backgroundTerminal: codex.terminal?.isTerminated == false && !frontmost)
+        if status != .waiting, held != nil { release(sessionID: sessionID) }
+        let effects = attention.update(key, status: status, isFrontmost: frontmost, cause: cause)
         for effect in effects {
             switch effect {
             case .present(let moment):
@@ -575,12 +563,7 @@ public final class CodingAgentSource: ActivitySource {
             case .dismiss:
                 takeDown(key)
             case .armGrace:
-                let work = DispatchWorkItem { [weak self] in
-                    MainActor.assumeIsolated { self?.applyCodex(sessionID, cause: .graceElapsed) }
-                }
-                codexSessions[sessionID]?.grace?.cancel()
-                codexSessions[sessionID]?.grace = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + CodingAgentAttention.grace, execute: work)
+                break // Only Claude's session file can confirm a wait in the frontmost app.
             }
         }
     }
@@ -592,7 +575,7 @@ public final class CodingAgentSource: ActivitySource {
             sessionID: sessionID,
             name: codex.cwd.flatMap { folderLabel(for: $0) },
             terminalApplicationName: codex.terminal.flatMap(Self.applicationName),
-            waitingFor: codex.status == .waiting ? .permission : nil,
+            waitingFor: prompt == nil ? nil : .permission,
             prompt: prompt
         )
     }
@@ -682,8 +665,6 @@ public final class CodingAgentSource: ActivitySource {
             apply(name, cause: .activated)
         }
         for id in codexSessions.keys {
-            // The person is at the terminal: Codex's own prompt can only appear once the hook lets go.
-            if isFrontmost(codexSessions[id]?.terminal) { release(sessionID: id) }
             applyCodex(id, cause: .activated)
         }
     }

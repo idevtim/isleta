@@ -1313,6 +1313,13 @@ compatibility question; no polling was added to compensate for unsupported hints
 - **Codex's hooks run under a shared process, not the session's.** Every hook across three
   separate `codex` launches had the same parent pid, which was not any of the interactive
   processes — so the hook's parent does not lead to the terminal the way Claude Code's does.
+- **A Codex permission check can precede automatic review.** On macOS 27.3, 2026-12-15,
+  five Isleta 2.9.1 Codex input announcements coincided to the second with automatic review
+  events during work that continued without a human answer. The [Codex hook
+  reference](https://developers.openai.com/codex/hooks/#permissionrequest) places the hook
+  before the approval decision. Holding it for a grace period would delay that decision.
+  Isleta leaves desktop and shared-process approvals to Codex. A matching folder alone cannot
+  distinguish a terminal from a desktop session using the same checkout.
 - **Codex reports its turn through hooks, since it keeps no state file.** `SessionStart`,
   `UserPromptSubmit` when a turn starts, `PreToolUse`/`PostToolUse` around every tool call (a
   sandboxed attempt and its escalated rerun are two calls), `PermissionRequest` before the second,

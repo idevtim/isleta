@@ -569,10 +569,12 @@ prompt in one and an explanation in the other.
   file leaves `waiting`, since nothing else tells the hook its prompt was answered in the terminal.
   The same switch registers Isleta's hook in `~/.codex/hooks.json` for Codex's whole turn
   (`AgentHookSettings.codexEvents`), since Codex keeps no state file; the person trusts it once in
-  Codex (`/hooks`), which Isleta never does for them. A Codex session's terminal is the interactive
-  `codex` process in the hook's folder, because its hooks run under a shared process. Codex's prompt
-  waits on the hook, so a Codex prompt is held only while its terminal is not frontmost and is let
-  go when it comes forward or is clicked through to.
+  Codex (`/hooks`), which Isleta never does for them.
+  Codex can review permission checks automatically. Isleta offers Allow and Deny only while it
+  holds an open request from a background terminal identified through an interactive Codex
+  ancestor. Desktop, shared-server and unidentified requests go straight back to Codex, even
+  when a terminal has the same folder open. Returning to the terminal, closing the connection,
+  interrupting the turn or resuming tool use clears the prompt. Turn completion is independent.
 
   A question (`AskUserQuestion`) arrives through the same `PermissionRequest` and is **answered,
   never allowed or denied**: allowing one only lets the agent show its own picker, and denying one

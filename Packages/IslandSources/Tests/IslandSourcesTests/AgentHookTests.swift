@@ -441,3 +441,68 @@ struct CodingAgentAnswerTests {
         #expect(CodingAgentSource.decision(for: .choices([["Yes"]]), to: prompt) == nil)
     }
 }
+
+@Suite("Codex permission checks")
+@MainActor
+struct CodexTurnTests {
+    @Test("Desktop helpers and detached processes cannot stand in for a terminal")
+    func terminal() {
+        let cli = "/usr/local/bin/codex"
+        #expect(ProcessAncestry.isInteractiveCodex(path: cli, device: 1, group: 12, foregroundGroup: 12))
+        #expect(!ProcessAncestry.isInteractiveCodex(path: cli, device: -1, group: 12, foregroundGroup: 12))
+        #expect(!ProcessAncestry.isInteractiveCodex(path: cli, device: 1, group: 12, foregroundGroup: 24))
+        for path in ["/packages/app-server-daemon/releases/bin/codex", "/CodexCLI.app/Contents/MacOS/codex",
+                     "/Applications/Codex.app/Contents/Resources/codex", "/extensions/openai.chatgpt-1/bin/codex"] {
+            #expect(!ProcessAncestry.isInteractiveCodex(path: path, device: 1, group: 12, foregroundGroup: 12))
+        }
+    }
+
+    @Test("A desktop check goes straight back to Codex and the turn can still finish")
+    func desktop() throws {
+        let source = CodingAgentSource()
+        var sockets: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &sockets) == 0)
+        defer { Darwin.close(sockets[1]) }
+        let check = AgentHookEvent(agent: "codex", event: "PermissionRequest", sessionID: "desktop",
+                                   agentPID: nil, cwd: NSHomeDirectory())
+        let request = AgentHookRequest(event: check, descriptor: sockets[0])
+        defer { request.close() }
+        source.receivedCodex(check, request: request)
+        #expect(!request.isOpen)
+        #expect(source.announcementCount == 0)
+        source.receivedCodex(check, request: nil)
+        #expect(source.announcementCount == 0)
+        source.receivedCodex(AgentHookEvent(agent: "codex", event: "Stop", sessionID: "desktop"), request: nil)
+        #expect(source.announcementCount == 1)
+    }
+
+    @Test("An interruption ends a turn silently even if a late Stop arrives")
+    func interrupted() {
+        let source = CodingAgentSource()
+        for name in ["UserPromptSubmit", "PermissionRequest", "Interrupt", "Stop"] {
+            source.receivedCodex(AgentHookEvent(agent: "codex", event: name, sessionID: "test"), request: nil)
+        }
+        #expect(source.announcementCount == 0)
+    }
+
+    @Test("Only a live request in a background terminal can announce a wait")
+    func waiting() {
+        var attention = CodingAgentAttention()
+        let key = "codex:test"
+        _ = attention.update(key, status: .busy, isFrontmost: false)
+        let waiting = CodexTurn.presentationStatus(.busy, requestOpen: true, backgroundTerminal: true)
+        #expect(attention.update(key, status: waiting, isFrontmost: false) == [.present(.needsInput)])
+        let released = CodexTurn.presentationStatus(.busy, requestOpen: false, backgroundTerminal: true)
+        #expect(attention.update(key, status: released, isFrontmost: false) == [.dismiss])
+        let foreground = CodexTurn.presentationStatus(.busy, requestOpen: true, backgroundTerminal: false)
+        #expect(attention.update(key, status: foreground, isFrontmost: true, cause: .activated).isEmpty)
+        #expect(attention.update(key, status: released, isFrontmost: false, cause: .activated).isEmpty)
+    }
+
+    @Test("Tool activity returns a waiting session to work",
+          arguments: ["PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit"])
+    func resumed(_ event: String) {
+        #expect(AgentHookSettings.codexEvents.contains { $0.name == event })
+        #expect(CodexTurn.status(for: event) == .busy)
+    }
+}

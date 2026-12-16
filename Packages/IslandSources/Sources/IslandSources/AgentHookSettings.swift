@@ -37,6 +37,9 @@ public enum AgentHookSettings {
         public let matchesTools: Bool
 
         public static let permissionRequest = Event(name: "PermissionRequest", matchesTools: true)
+        public static let preToolUse = Event(name: "PreToolUse", matchesTools: true)
+        public static let postToolUseFailure = Event(name: "PostToolUseFailure", matchesTools: true)
+        public static let interrupt = Event(name: "Interrupt", matchesTools: false)
         public static let postToolUse = Event(name: "PostToolUse", matchesTools: true)
         public static let userPromptSubmit = Event(name: "UserPromptSubmit", matchesTools: false)
         public static let stop = Event(name: "Stop", matchesTools: false)
@@ -51,7 +54,8 @@ public enum AgentHookSettings {
     /// (`docs/PLATFORM-CONSTRAINTS.md`): a session starting and ending, a turn starting, a tool
     /// having run — which is also a prompt answered — the permission request, and the turn ending.
     public static let codexEvents: [Event] = [
-        .sessionStart, .userPromptSubmit, .permissionRequest, .postToolUse, .stop, .sessionEnd,
+        .sessionStart, .userPromptSubmit, .preToolUse, .permissionRequest, .postToolUse,
+        .postToolUseFailure, .interrupt, .stop, .sessionEnd,
     ]
 
     /// Whether `data` carries a handler running the script at `scriptPath` on every one of `events`.

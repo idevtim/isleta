@@ -227,3 +227,21 @@ struct CodingAgentAttention {
         return effects
     }
 }
+
+/// A permission check is part of a busy turn. Only an answerable request can interrupt it.
+enum CodexTurn {
+    static func status(for event: String) -> ClaudeSessionRecord.Status? {
+        switch event {
+        case "PermissionRequest", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure":
+            .busy
+        case "Stop": .idle
+        default: nil
+        }
+    }
+
+    static func presentationStatus(
+        _ status: ClaudeSessionRecord.Status, requestOpen: Bool, backgroundTerminal: Bool
+    ) -> ClaudeSessionRecord.Status {
+        status == .busy && requestOpen && backgroundTerminal ? .waiting : status
+    }
+}
